@@ -541,39 +541,110 @@ footer button{background:none;border:0;color:#fff;font-weight:600;padding:0}
 
 
 <script>
-/* ---------- open notification ----------
-   File copies: Make-Portfolio-Copy.ps1 fills in RECIPIENT and NOTIFY_URL for each copy you send;
+/* ---------- visit tracking ----------
+   Events go to your own Google Apps Script web app (tracking/portfolio-tracker.gs), which logs
+   them to a Google Sheet and emails you on "open".
+   File copies: Make-Portfolio-Copy.ps1 fills in RECIPIENT and TRACK_URL for each copy you send;
    the master copy leaves them empty, so opening it yourself sends nothing.
    Website: SITE_MODE is on, the name comes from a ?r=Name link, and visits without one
-   are reported as anonymous. */
+   are reported as anonymous.
+   To track something new later: PF_TRACK("event_name", {detail:"..."}) and add the name to
+   EVENTS in the Apps Script. */
 var RECIPIENT = "";
-var NOTIFY_URL = "https://formspree.io/f/mzerqgay";
+var TRACK_URL = "https://script.google.com/macros/s/AKfycbwWCfRRdsifwLNJ8XrmIvP69lQt0Z_LGlYPDSHN9k13A8C9NjScHX_znXnt-FBUj9LSeg/exec";
 var SITE_MODE = true;
+var PF_TRACK = function(){};
 (function(){
   if(SITE_MODE){
     var q=""; try{ q=new URLSearchParams(location.search).get("r")||""; }catch(e){}
     RECIPIENT=q.replace(/[-_+]+/g," ").replace(/[<>]/g,"").replace(/\s+/g," ").trim().slice(0,60);
   }
-  if(!NOTIFY_URL || (!SITE_MODE && !RECIPIENT)) return;
+  if(!TRACK_URL || (!SITE_MODE && !RECIPIENT)) return;
   var note=document.getElementById("trackNote"); if(note) note.hidden=false;
-  try{ if(sessionStorage.getItem("pf_opened")) return; sessionStorage.setItem("pf_opened","1"); }catch(e){}
+
+  function ss(k,v){ try{ if(v===undefined) return sessionStorage.getItem(k); sessionStorage.setItem(k,v); }catch(e){} return null; }
+  var visit=ss("pf_visit");
+  if(!visit){ visit=Date.now().toString(36)+Math.random().toString(36).slice(2,8); ss("pf_visit",visit); }
+
   var ua=navigator.userAgent;
   var dev=/iPad|Tablet/i.test(ua)?"Tablet":/Mobi|Android|iPhone/i.test(ua)?"Phone":"Computer";
   var br=/Edg\//.test(ua)?"Edge":/OPR\//.test(ua)?"Opera":/Chrome\//.test(ua)?"Chrome":/Firefox\//.test(ua)?"Firefox":/Safari\//.test(ua)?"Safari":"another browser";
   var os=/Windows/.test(ua)?"Windows":/iPhone|iPad/.test(ua)?"iOS":/Mac OS X/.test(ua)?"macOS":/Android/.test(ua)?"Android":/Linux/.test(ua)?"Linux":"an unknown system";
   var tz=""; try{ tz=Intl.DateTimeFormat().resolvedOptions().timeZone||""; }catch(e){}
-  var body={
-    _subject: (RECIPIENT||"Someone")+" opened your portfolio",
-    opened_by: RECIPIENT || "Anonymous visitor (no named link)",
-    came_from: (function(){ try{ return document.referrer ? new URL(document.referrer).hostname : "Direct link or unknown"; }catch(e){ return "Unknown"; } })(),
-    opened_at: new Date().toLocaleString("en-IN",{timeZone:"Asia/Kolkata",dateStyle:"medium",timeStyle:"short"})+" (India time)",
-    their_time_zone: tz || "Not shared",
-    device: dev+", "+br+" on "+os,
-    opened_as: location.protocol==="file:" ? "Downloaded file" : location.href
+  var isFile=location.protocol==="file:";
+  var base={
+    v: visit, recipient: RECIPIENT, source: isFile?"file":"site",
+    page: isFile ? "Downloaded file" : location.origin+location.pathname,
+    referrer: (function(){ try{ return document.referrer ? new URL(document.referrer).hostname : ""; }catch(e){ return ""; } })(),
+    device: dev+", "+br+" on "+os, tz: tz
   };
-  try{
-    fetch(NOTIFY_URL,{method:"POST",headers:{"Content-Type":"application/json","Accept":"application/json"},body:JSON.stringify(body),keepalive:true}).catch(function(){});
-  }catch(e){}
+
+  function track(event, extra){
+    var d={event:event}, k;
+    for(k in base) d[k]=base[k];
+    if(extra) for(k in extra) d[k]=extra[k];
+    var json=JSON.stringify(d);
+    try{
+      if(navigator.sendBeacon && navigator.sendBeacon(TRACK_URL,new Blob([json],{type:"text/plain"}))) return;
+    }catch(e){}
+    try{ fetch(TRACK_URL,{method:"POST",mode:"no-cors",keepalive:true,headers:{"Content-Type":"text/plain"},body:json}).catch(function(){}); }catch(e){}
+  }
+  PF_TRACK=track;
+
+  // open: once per browser-tab session
+  if(!ss("pf_opened")){ ss("pf_opened","1"); track("open"); }
+
+  // sections viewed: once each per visit
+  var seen={}; try{ seen=JSON.parse(ss("pf_seen")||"{}"); }catch(e){}
+  if("IntersectionObserver" in window){
+    var io=new IntersectionObserver(function(list){
+      list.forEach(function(en){
+        var id=en.target.id;
+        if(!en.isIntersecting || seen[id]) return;
+        seen[id]=1; ss("pf_seen",JSON.stringify(seen)); io.unobserve(en.target);
+        track("section",{detail:id});
+      });
+    },{threshold:0.3});
+    document.querySelectorAll("section[id]").forEach(function(s){ if(!seen[s.id]) io.observe(s); });
+  }
+
+  // clicks: contact links, copy buttons
+  document.addEventListener("click",function(ev){
+    var t=ev.target.closest ? ev.target.closest("a,button.copy") : null;
+    if(!t) return;
+    var what="";
+    if(t.matches("button.copy")){
+      var v=t.getAttribute("data-copy")||"";
+      what="copy "+(v.indexOf("@")>0?"email":/linkedin/i.test(v)?"LinkedIn":/^\+?\d[\d\s]+$/.test(v)?"phone":"text");
+    } else {
+      var h=t.getAttribute("href")||"";
+      if(/^mailto:/i.test(h)) what="email link";
+      else if(/^tel:/i.test(h)) what="phone link";
+      else if(/linkedin\.com/i.test(h)) what="LinkedIn";
+      else if(/^https?:/i.test(h)) { try{ what="link "+new URL(h).hostname; }catch(e){} }
+    }
+    if(what) track("click",{detail:what});
+  },true);
+
+  // video plays (once per video per visit)
+  var played={};
+  document.addEventListener("play",function(ev){
+    var t=ev.target; if(!t || t.tagName!=="VIDEO") return;
+    var name=(t.getAttribute("aria-label")||"video").replace(/ demo video$/,"");
+    if(played[name]) return; played[name]=1;
+    track("click",{detail:"play video: "+name});
+  },true);
+
+  // time on page: visible seconds only, sent whenever the tab is hidden or closed
+  var total=Number(ss("pf_secs")||0), since=document.hidden?0:Date.now();
+  function flush(){
+    if(since){ total+=(Date.now()-since)/1000; since=0; ss("pf_secs",String(Math.round(total))); }
+    if(total>=1) track("leave",{seconds:Math.round(total)});
+  }
+  document.addEventListener("visibilitychange",function(){
+    if(document.hidden) flush(); else since=Date.now();
+  });
+  window.addEventListener("pagehide",function(){ if(since) flush(); });
 })();
 (function(){
   function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
